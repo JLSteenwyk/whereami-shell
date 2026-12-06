@@ -32,14 +32,14 @@ color=magenta" "$(cat "$HOME/.config/whereami/config")"
 
 test_whereami_init_refuses_to_overwrite_without_force() {
   whereami init one red >/dev/null
-  ! whereami init two blue >/dev/null 2>&1
+  assert_fails whereami init two blue >/dev/null 2>&1
   assert_contains "$(cat "$HOME/.config/whereami/config")" "name=one"
   whereami init --force two blue >/dev/null
   assert_contains "$(cat "$HOME/.config/whereami/config")" "name=two"
 }
 
 test_whereami_init_rejects_bad_color() {
-  ! whereami init box purple >/dev/null 2>&1
+  assert_fails whereami init box purple >/dev/null 2>&1
   [ ! -e "$HOME/.config/whereami/config" ]
 }
 
@@ -49,7 +49,7 @@ test_whereami_help_and_version() {
 }
 
 test_whereami_unknown_subcommand_fails() {
-  ! whereami bogus >/dev/null 2>&1
+  assert_fails whereami bogus >/dev/null 2>&1
 }
 
 test_bin_wrapper_runs_without_sourcing() {

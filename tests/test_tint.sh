@@ -1,5 +1,6 @@
 . "$WHEREAMI_ROOT/whereami.sh"
 
+export TERM=xterm-256color
 ESC=$(printf '\033'); BEL=$(printf '\007')
 
 test_named_colors_map_to_dark_backgrounds() {
@@ -62,10 +63,9 @@ test_tint_skipped_on_dumb_terminal() {
 test_config_file_sets_tint_background_and_label() {
   mkdir -p "$HOME/.config/whereami"
   printf 'name=a\ncolor=red\ntint=always\nbackground=#0a0a0a\nlabel=on\n' > "$HOME/.config/whereami/config"
-  whereami_load_config
-  assert_eq always "$WHEREAMI_TINT"
-  assert_eq '#0a0a0a' "$WHEREAMI_BACKGROUND"
-  assert_eq on "$WHEREAMI_LABEL"
+  out=$(whereami)
+  assert_contains "$out" "tint:    always (#0a0a0a)"
+  assert_contains "$out" "label:   on"
 }
 
 test_label_defaults_off_so_ps1_text_is_empty() {
@@ -78,4 +78,30 @@ test_setup_puts_tint_in_PS1_inside_guards() {
   PS1='\w \$ '
   whereami_setup
   assert_contains "$PS1" '\[$(whereami_tint)\]$(whereami_ps1)\w \$ '
+}
+
+test_readme_config_block_is_a_working_example() {
+  export WHEREAMI_CONFIG="$HOME/config"
+  awk '/^## Configuration$/ { section=1 }
+       section && /^```/ { if (inside) exit; inside=1; next }
+       inside { print }' "$WHEREAMI_ROOT/README.md" > "$WHEREAMI_CONFIG"
+  SSH_TTY=/dev/pts/1
+  local status
+  status=$(whereami)
+  assert_contains "$status" "name:    threadripper"
+  assert_contains "$status" "color:   magenta"
+  assert_contains "$status" "tint:    ssh (#3a0f2e)"
+  assert_contains "$status" "label:   off"
+  assert_eq "${ESC}]11;#3a0f2e${BEL}" "$(whereami_tint)"
+}
+
+test_malformed_background_falls_back_to_machine_color() {
+  export WHEREAMI_CONFIG="$HOME/config"
+  local bad
+  SSH_TTY=/dev/pts/1
+  for bad in '#fff' '#1234567' '#12wxef' '#123456 trailing text' "#123456${BEL}"; do
+    printf 'name=test\ncolor=blue\nbackground=%s\n' "$bad" > "$WHEREAMI_CONFIG"
+    assert_eq "${ESC}]11;#0f1a3a${BEL}" "$(whereami_tint)"
+  done
+  assert_eq "${ESC}]11;#ABCd01${BEL}" "$(WHEREAMI_BACKGROUND='#ABCd01' whereami_tint)"
 }

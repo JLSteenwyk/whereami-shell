@@ -28,7 +28,7 @@ test_no_env_and_no_sshd_ancestor_means_local() {
   fake_ps "$$ 100 bash
 100 1 login
 1 0 launchd"
-  ! whereami_is_ssh
+  assert_fails whereami_is_ssh
 }
 
 test_sshd_ancestor_means_ssh_even_without_env() {
@@ -44,7 +44,7 @@ test_sshd_ancestor_means_ssh_even_without_env() {
 test_process_walk_stops_at_pid_1() {
   fake_ps "$$ 1 bash
 1 0 init"
-  ! whereami_is_ssh
+  assert_fails whereami_is_ssh
 }
 
 test_session_is_cached_in_WHEREAMI_SESSION() {
@@ -57,7 +57,17 @@ test_session_is_cached_in_WHEREAMI_SESSION() {
 }
 
 test_in_tmux_reads_TMUX_var() {
-  ! whereami_in_tmux
+  assert_fails whereami_in_tmux
   TMUX=/tmp/tmux-501/default,123,0
   whereami_in_tmux
+}
+
+test_child_recomputes_legacy_session_cache_for_status_label_and_tint() {
+  export WHEREAMI_SESSION=local SSH_CONNECTION='192.0.2.1 5000 192.0.2.2 22'
+  export WHEREAMI_NAME=compute WHEREAMI_COLOR=cyan WHEREAMI_LABEL=on WHEREAMI_COLOR_ENABLED=0
+  local cli="$WHEREAMI_ROOT/bin/whereami"
+  assert_contains "$("$cli")" "session: ssh"
+  assert_eq "SSH    compute " "$("$cli" ps1)"
+  assert_eq "$(printf '\033]11;#0a2e33\007')" \
+    "$(TERM=xterm bash -c '. "$WHEREAMI_ROOT/whereami.sh"; whereami_tint')"
 }

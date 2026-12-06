@@ -39,11 +39,64 @@ test_deploy_strips_user_from_default_name() {
 }
 
 test_deploy_requires_host() {
-  ! whereami deploy >/dev/null 2>&1
+  assert_fails whereami deploy >/dev/null 2>&1
 }
 
 test_deploy_rejects_bad_color() {
   fake_ssh
-  ! whereami deploy box --color purple >/dev/null 2>&1
+  assert_fails whereami deploy box --color purple >/dev/null 2>&1
   [ ! -e "$FAKE_SSH_LOG" ]
+}
+
+test_deploy_treats_name_as_data_and_updates_only_requested_fields() {
+  fake_ssh
+  local cli="$WHEREAMI_ROOT/bin/whereami" config="$FAKE_REMOTE_HOME/.config/whereami/config"
+  local label="O'Brien's work station"
+  "$cli" deploy person@work.example --name "$label" --color green >/dev/null
+  assert_eq "$label" "$(HOME="$FAKE_REMOTE_HOME" "$FAKE_REMOTE_HOME/.local/bin/whereami" name)"
+  cat >> "$config" <<'CONFIG'
+# custom settings
+tint=always
+background=#123456
+label=on
+future=keep
+CONFIG
+  cp "$config" "$HOME/original"
+  "$cli" deploy person@work.example >/dev/null
+  cmp "$HOME/original" "$config"
+  "$cli" deploy person@work.example --color blue >/dev/null
+  sed 's/^color=green$/color=blue/' "$HOME/original" > "$HOME/expected"
+  cmp "$HOME/expected" "$config"
+  "$cli" deploy person@work.example --name 'render node' >/dev/null
+  sed -e 's/^name=.*/name=render node/' -e 's/^color=green$/color=blue/' "$HOME/original" > "$HOME/expected"
+  cmp "$HOME/expected" "$config"
+}
+
+test_deploy_missing_values_return_usage_before_ssh() {
+  fake_ssh
+  local opt result pid tick
+  for opt in --name --color; do
+    result=0
+    "$WHEREAMI_ROOT/bin/whereami" deploy machine "$opt" 2>"$HOME/err" &
+    pid=$!
+    for ((tick=0; tick<40; tick++)); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid"; wait "$pid" 2>/dev/null || :
+      printf 'deploy hung on %s\n' "$opt" >&2; return 1
+    fi
+    wait "$pid" || result=$?
+    assert_eq 2 "$result"
+    assert_contains "$(cat "$HOME/err")" "$opt requires a value"
+    [ ! -e "$FAKE_SSH_LOG" ]
+  done
+}
+
+test_deploy_initializes_color_from_default_host_name() {
+  fake_ssh
+  "$WHEREAMI_ROOT/bin/whereami" deploy person@compute.example >/dev/null
+  assert_eq "name=compute
+color=$(whereami_default_color compute)" "$(cat "$FAKE_REMOTE_HOME/.config/whereami/config")"
 }

@@ -14,9 +14,9 @@ test_color_code_maps_256_numbers() {
 }
 
 test_color_code_rejects_unknown_and_out_of_range() {
-  ! whereami_color_code purple >/dev/null
-  ! whereami_color_code 999 >/dev/null
-  ! whereami_color_code 12abc >/dev/null
+  assert_fails whereami_color_code purple >/dev/null
+  assert_fails whereami_color_code 999 >/dev/null
+  assert_fails whereami_color_code 12abc >/dev/null
 }
 
 test_ps1_local_segment_has_marker_name_and_guards() {

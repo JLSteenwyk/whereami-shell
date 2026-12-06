@@ -11,7 +11,7 @@ test_off_creates_flag_and_ps1_prints_nothing() {
   WHEREAMI_NAME=macbook WHEREAMI_SESSION=local
   whereami off >/dev/null
   [ -e "$(flag)" ]
-  ! whereami_enabled
+  assert_fails whereami_enabled
   assert_eq "" "$(whereami_ps1)"
 }
 
@@ -31,7 +31,7 @@ test_on_is_fine_when_already_on() {
 
 test_toggle_flips_state() {
   whereami toggle >/dev/null
-  ! whereami_enabled
+  assert_fails whereami_enabled
   whereami toggle >/dev/null
   whereami_enabled
 }

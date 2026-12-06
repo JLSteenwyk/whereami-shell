@@ -4,32 +4,42 @@ BUNDLE   := $(BUILD)/$(APP).app
 BINARY   := $(BUNDLE)/Contents/MacOS/$(APP)
 APP_DEST := $(HOME)/Applications/$(APP).app
 
-.PHONY: test install app install-app run-app clean
+# Make parses target names before the recipe shell sees their quoting.
+empty :=
+space := $(empty) $(empty)
+binary_target := $(subst $(space),\ ,$(BINARY))
+
+.DELETE_ON_ERROR:
+.PHONY: test test-tmux test-app install app install-app run-app clean
 
 test:
 	./tests/run.sh
 
+test-tmux:
+	./tests/tmux-integration.sh
+
+test-app:
+	./tests/macos-integration.sh
+
 install:
 	./install.sh
 
-# macOS menu bar app (requires Xcode command line tools for swiftc)
-app: $(BINARY)
+app: $(binary_target)
 
-$(BINARY): macos/WhereAmI.swift macos/Info.plist
-	mkdir -p $(BUNDLE)/Contents/MacOS
-	cp macos/Info.plist $(BUNDLE)/Contents/Info.plist
-	swiftc -O -framework Cocoa -framework ServiceManagement -o $(BINARY) macos/WhereAmI.swift
-	codesign --force --sign - $(BUNDLE) 2>/dev/null || true
+$(binary_target): macos/WhereAmI.swift macos/Info.plist Makefile
+	mkdir -p "$(BUNDLE)/Contents/MacOS"
+	cp macos/Info.plist "$(BUNDLE)/Contents/Info.plist"
+	minimum=$$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' macos/Info.plist) && \
+	  swiftc -target "$$(uname -m)-apple-macosx$$minimum" -O -framework Cocoa -framework ServiceManagement -o "$@" macos/WhereAmI.swift
+	codesign --force --sign - "$(BUNDLE)"
+	codesign --verify --strict "$(BUNDLE)"
 
 install-app: app
-	mkdir -p $(HOME)/Applications
-	rm -rf $(APP_DEST)
-	cp -R $(BUNDLE) $(APP_DEST)
-	@echo "installed $(APP_DEST); launching"
-	open $(APP_DEST)
+	swift macos/install-app.swift "$(BUNDLE)" "$(APP_DEST)"
+	open "$(APP_DEST)"
 
 run-app: app
-	open $(BUNDLE)
+	open "$(BUNDLE)"
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf "$(BUILD)"

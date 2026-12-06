@@ -4,8 +4,10 @@
 # Source this file from ~/.bashrc:   source /path/to/whereami.sh
 # Works on Bash 3.2 and newer. Never calls `exit`.
 
+# Session detection and parsed file values belong to this Bash instance.
+unset WHEREAMI_SESSION _whereami_name
 WHEREAMI_VERSION="0.2.0"
-WHEREAMI_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WHEREAMI_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
 # --- configuration -----------------------------------------------------------
 
@@ -21,7 +23,10 @@ whereami_config_path() {
 # Flag file whose presence hides the prompt segment on this machine.
 whereami_disabled_path() {
   local cfg; cfg=$(whereami_config_path)
-  printf '%s/disabled\n' "${cfg%/*}"
+  case "$cfg" in
+    */*) printf '%s/disabled\n' "${cfg%/*}" ;;
+    *) printf './disabled\n' ;;
+  esac
 }
 
 # 0 when the prompt segment should be shown. Checked on every prompt so a
@@ -40,7 +45,7 @@ whereami_default_color() {
   local palette="red green yellow blue magenta cyan"
   i=0
   while [ "$i" -lt "${#name}" ]; do
-    c=$(printf '%d' "'${name:$i:1}")
+    printf -v c '%d' "'${name:$i:1}"
     sum=$(( (sum * 31 + c) % 6 ))
     i=$((i + 1))
   done
@@ -49,13 +54,11 @@ whereami_default_color() {
   printf '%s\n' "$1"
 }
 
-# Populate WHEREAMI_NAME and WHEREAMI_COLOR.
+# Cache file values in shell-local variables. WHEREAMI_* remain user inputs.
 # Precedence: environment > config file > hostname / derived color.
 # The config file is parsed line by line, never sourced.
 whereami_load_config() {
   local file key value line
-  local env_name="${WHEREAMI_NAME:-}" env_color="${WHEREAMI_COLOR:-}"
-  local env_tint="${WHEREAMI_TINT:-}" env_bg="${WHEREAMI_BACKGROUND:-}" env_label="${WHEREAMI_LABEL:-}"
   local file_name="" file_color="" file_tint="" file_bg="" file_label=""
   file=$(whereami_config_path)
   if [ -r "$file" ]; then
@@ -75,12 +78,17 @@ whereami_load_config() {
       esac
     done < "$file"
   fi
-  WHEREAMI_NAME=${env_name:-${file_name:-$(whereami_hostname)}}
-  WHEREAMI_COLOR=${env_color:-${file_color:-$(whereami_default_color "$WHEREAMI_NAME")}}
-  WHEREAMI_TINT=${env_tint:-${file_tint:-ssh}}          # ssh | always | off
-  WHEREAMI_BACKGROUND=${env_bg:-$file_bg}              # optional #rrggbb
-  WHEREAMI_LABEL=${env_label:-${file_label:-off}}      # on | off
-  export WHEREAMI_NAME WHEREAMI_COLOR WHEREAMI_TINT WHEREAMI_BACKGROUND WHEREAMI_LABEL
+  _whereami_name=${file_name:-$(whereami_hostname)}
+  _whereami_color=$file_color
+  _whereami_tint=${file_tint:-ssh}
+  _whereami_background=$file_bg
+  _whereami_label=${file_label:-off}
+}
+
+whereami_effective_color() {
+  local color=${WHEREAMI_COLOR:-$_whereami_color}
+  if [ -n "$color" ]; then printf '%s\n' "$color"
+  else whereami_default_color "${WHEREAMI_NAME:-$_whereami_name}"; fi
 }
 
 # --- session detection -------------------------------------------------------
@@ -114,7 +122,6 @@ whereami_is_ssh() {
 whereami_detect_session() {
   if [ -z "${WHEREAMI_SESSION:-}" ]; then
     if whereami_is_ssh; then WHEREAMI_SESSION=ssh; else WHEREAMI_SESSION=local; fi
-    export WHEREAMI_SESSION
   fi
 }
 
@@ -152,9 +159,10 @@ whereami_background_for() {
     white|bright-white)     printf '#2e2e2e\n'; return ;;
   esac
   if ! whereami_color_valid "$c"; then
-    whereami_background_for "$(whereami_default_color "${WHEREAMI_NAME:-$(whereami_hostname)}")"
+    whereami_background_for "$(whereami_default_color "${WHEREAMI_NAME:-${_whereami_name:-$(whereami_hostname)}}")"
     return
   fi
+  c=$((10#$c))
   # xterm-256 number -> rgb, darkened to 30%
   if [ "$c" -lt 16 ]; then
     set -- 0,0,0 205,0,0 0,205,0 205,205,0 0,0,238 205,0,205 0,205,205 229,229,229 \
@@ -176,13 +184,18 @@ EOF
 # Escape sequence that tints (or resets) the terminal window background.
 # Emitted on every prompt so leaving an SSH session restores the local color.
 whereami_tint() {
-  local seq bg
+  local seq bg tint
   case "${TERM:-}" in dumb|'') return 0 ;; esac
-  [ -n "${WHEREAMI_NAME:-}" ] || whereami_load_config
+  [ -n "${_whereami_name:-}" ] || whereami_load_config
   whereami_detect_session
-  case "${WHEREAMI_TINT:-ssh}" in off) return 0 ;; esac
-  if whereami_enabled && { [ "${WHEREAMI_TINT:-ssh}" = always ] || [ "${WHEREAMI_SESSION:-local}" = ssh ]; }; then
-    bg=${WHEREAMI_BACKGROUND:-$(whereami_background_for "${WHEREAMI_COLOR:-}")}
+  tint=${WHEREAMI_TINT:-$_whereami_tint}
+  [ "$tint" != off ] || return 0
+  if whereami_enabled && { [ "$tint" = always ] || [ "${WHEREAMI_SESSION:-local}" = ssh ]; }; then
+    bg=${WHEREAMI_BACKGROUND:-$_whereami_background}
+    case "$bg" in
+      \#[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]) ;;
+      *) bg=$(whereami_background_for "$(whereami_effective_color)") ;;
+    esac
     seq=$(printf '\033]11;%s\007' "$bg")
   else
     seq=$(printf '\033]111\007')
@@ -198,32 +211,38 @@ whereami_tint() {
 # label=on. Escapes are wrapped in \001/\002 (readline's ignore markers)
 # because \[ \] are not interpreted when they come out of a $(...) in PS1.
 whereami_ps1() {
-  local marker color reset
+  local marker color reset name
   whereami_enabled || return 0
-  [ -n "${WHEREAMI_NAME:-}" ] || whereami_load_config
-  [ "${WHEREAMI_LABEL:-off}" = on ] || return 0
+  [ -n "${_whereami_name:-}" ] || whereami_load_config
+  name=${WHEREAMI_NAME:-$_whereami_name}
+  [ "${WHEREAMI_LABEL:-$_whereami_label}" = on ] || return 0
   whereami_detect_session
   if [ "$WHEREAMI_SESSION" = ssh ]; then marker="SSH   "; else marker="LOCAL "; fi
   if [ "${WHEREAMI_COLOR_ENABLED:-1}" = 0 ]; then
-    printf '%s %s ' "$marker" "$WHEREAMI_NAME"
+    printf '%s %s ' "$marker" "$name"
     return 0
   fi
-  color=$(whereami_color_code "${WHEREAMI_COLOR:-}") \
-    || color=$(whereami_color_code "$(whereami_default_color "$WHEREAMI_NAME")")
+  color=$(whereami_color_code "$(whereami_effective_color)") \
+    || color=$(whereami_color_code "$(whereami_default_color "$name")")
   reset=$(printf '\033[0m')
   if [ "$WHEREAMI_SESSION" = ssh ]; then
     # bold + reverse for the SSH marker so remote shells stand out
     printf '\001%s\033[1;7m\002 %s\001%s\002 \001%s\033[1m\002%s\001%s\002 ' \
-      "$color" "$marker" "$reset" "$color" "$WHEREAMI_NAME" "$reset"
+      "$color" "$marker" "$reset" "$color" "$name" "$reset"
   else
     printf '\001%s\002%s \001%s\033[1m\002%s\001%s\002 ' \
-      "$color" "$marker" "$color" "$WHEREAMI_NAME" "$reset"
+      "$color" "$marker" "$color" "$name" "$reset"
   fi
 }
 
 # Prefix PS1 with the tint sequence and the (optional) label unless
 # WHEREAMI_PROMPT=0. Safe to call twice.
 whereami_setup() {
+  # Make the installed command available to scripts launched by this shell.
+  case ":${PATH:-}:" in
+    *":$WHEREAMI_DIR/bin:"*) ;;
+    *) export PATH="$WHEREAMI_DIR/bin${PATH:+:$PATH}" ;;
+  esac
   whereami_load_config
   whereami_detect_session
   [ "${WHEREAMI_PROMPT:-1}" = 0 ] && return 0
@@ -246,7 +265,8 @@ Usage: whereami [COMMAND]
                        Write ~/.config/whereami/config for this machine
   deploy HOST [--name NAME] [--color COLOR]
                        Install whereami-shell on a remote machine over SSH
-                       (NAME defaults to HOST without any user@ prefix)
+                       A first install defaults to the short host name.
+                       Redeploy updates only fields specified here.
   --help, -h           Show this help
   --version            Show version
 
@@ -259,6 +279,12 @@ Config keys (~/.config/whereami/config):
 Environment: WHEREAMI_NAME, _COLOR, _TINT, _BACKGROUND, _LABEL override the
              file; WHEREAMI_PROMPT=0 leaves PS1 alone; WHEREAMI_CONFIG sets the file.
 USAGE
+}
+
+whereami_name_valid() {
+  case "$1" in
+    ''|*[[:cntrl:]]*) printf 'whereami: expected a nonempty single-line machine name\n' >&2; return 1 ;;
+  esac
 }
 
 whereami_init() {
@@ -274,42 +300,49 @@ whereami_init() {
   if [ -z "$name" ]; then
     printf 'whereami init: NAME is required\n' >&2; return 2
   fi
+  whereami_name_valid "$name" || return 2
   [ -n "$color" ] || color=$(whereami_default_color "$name")
   if ! whereami_color_valid "$color"; then
     printf 'whereami init: unknown color "%s"\n' "$color" >&2; return 2
   fi
-  file=$(whereami_config_path); dir=${file%/*}
+  file=$(whereami_config_path); dir=$(dirname -- "$file")
   if [ -e "$file" ] && [ "$force" != 1 ]; then
     printf 'whereami init: %s exists (use --force to overwrite)\n' "$file" >&2
     return 1
   fi
   mkdir -p "$dir" || return 1
   printf 'name=%s\ncolor=%s\n' "$name" "$color" > "$file" || return 1
-  WHEREAMI_NAME=$name WHEREAMI_COLOR=$color
   printf 'wrote %s\n' "$file"
   whereami_status
 }
 
 # Copy whereami.sh, bin/whereami and install.sh to HOST over ssh and run the
 # installer there. No git or network access is needed on the remote side.
-whereami_deploy() {
-  local host="" name="" color=""
+whereami_deploy() (
+  set -o pipefail
+  local host="" name="" color="" default_name f
   while [ $# -gt 0 ]; do
     case "$1" in
-      --name)  name=${2:-};  shift 2 ;;
-      --color) color=${2:-}; shift 2 ;;
+      --name|--color)
+        if [ -z "${2:-}" ]; then
+          printf 'whereami deploy: %s requires a value\n' "$1" >&2; return 2
+        fi
+        if [ "$1" = --name ]; then name=$2; else color=$2; fi
+        shift 2 ;;
       -*) printf 'whereami deploy: unknown option %s\n' "$1" >&2; return 2 ;;
-      *) if [ -z "$host" ]; then host=$1; else
-           printf 'whereami deploy: unexpected argument %s\n' "$1" >&2; return 2; fi
-         shift ;;
+      *) if [ -n "$host" ]; then
+           printf 'whereami deploy: unexpected argument %s\n' "$1" >&2; return 2
+         fi
+         host=$1; shift ;;
     esac
   done
   if [ -z "$host" ]; then
     printf 'usage: whereami deploy HOST [--name NAME] [--color COLOR]\n' >&2; return 2
   fi
-  [ -n "$name" ] || { name=${host##*@}; name=${name%%.*}; }
-  [ -n "$color" ] || color=$(whereami_default_color "$name")
-  if ! whereami_color_valid "$color"; then
+  default_name=${host##*@}; default_name=${default_name%%.*}
+  whereami_name_valid "$default_name" || return 2
+  if [ -n "$name" ]; then whereami_name_valid "$name" || return 2; fi
+  if [ -n "$color" ] && ! whereami_color_valid "$color"; then
     printf 'whereami deploy: unknown color "%s"\n' "$color" >&2; return 2
   fi
   for f in whereami.sh bin/whereami install.sh; do
@@ -317,11 +350,24 @@ whereami_deploy() {
       printf 'whereami deploy: missing %s in %s\n' "$f" "$WHEREAMI_DIR" >&2; return 1
     fi
   done
-  printf 'deploying to %s as "%s" (%s)\n' "$host" "$name" "$color"
-  tar -C "$WHEREAMI_DIR" -cf - whereami.sh bin/whereami install.sh \
-    | ssh "$host" "d=\$(mktemp -d) && tar -xf - -C \"\$d\" \
-        && bash \"\$d/install.sh\" --name '$name' --color '$color'; s=\$?; rm -rf \"\$d\"; exit \$s"
-}
+  printf 'deploying to %s\n' "$host"
+  # Read three single-line fields from stdin before unpacking the tar stream.
+  # The remote shell program is constant for every host and machine name.
+  { printf '%s\n' "$default_name" "$name" "$color" &&
+    tar -C "$WHEREAMI_DIR" -cf - whereami.sh bin/whereami install.sh
+  } | ssh "$host" 'set -e
+    IFS= read -r default_name
+    IFS= read -r name
+    IFS= read -r color
+    d=$(mktemp -d)
+    cleanup() { rm -rf "$d"; }
+    trap cleanup EXIT
+    tar -xf - -C "$d"
+    set --
+    if [ -n "$name" ]; then set -- --name "$name"; fi
+    if [ -n "$color" ]; then set -- "$@" --color "$color"; fi
+    WHEREAMI_DEPLOY_DEFAULT_NAME=$default_name bash "$d/install.sh" "$@"'
+)
 
 whereami_on() {
   rm -f "$(whereami_disabled_path)" || return 1
@@ -339,27 +385,28 @@ whereami_toggle() {
 }
 
 whereami_status() {
-  local tmux=no prompt=on
+  local tmux=no prompt=on background
   whereami_load_config
   whereami_detect_session
+  background=${WHEREAMI_BACKGROUND:-$_whereami_background}
   whereami_in_tmux && tmux=yes
   whereami_enabled || prompt=off
-  printf 'name:    %s\n' "$WHEREAMI_NAME"
+  printf 'name:    %s\n' "${WHEREAMI_NAME:-$_whereami_name}"
   printf 'session: %s\n' "$WHEREAMI_SESSION"
   printf 'host:    %s\n' "$(hostname 2>/dev/null || printf unknown)"
   printf 'user:    %s\n' "${USER:-$(id -un 2>/dev/null)}"
   printf 'tmux:    %s\n' "$tmux"
-  printf 'color:   %s\n' "$WHEREAMI_COLOR"
+  printf 'color:   %s\n' "$(whereami_effective_color)"
   printf 'enabled: %s\n' "$prompt"
-  printf 'tint:    %s%s\n' "$WHEREAMI_TINT" "${WHEREAMI_BACKGROUND:+ ($WHEREAMI_BACKGROUND)}"
-  printf 'label:   %s\n' "$WHEREAMI_LABEL"
+  printf 'tint:    %s%s\n' "${WHEREAMI_TINT:-$_whereami_tint}" "${background:+ ($background)}"
+  printf 'label:   %s\n' "${WHEREAMI_LABEL:-$_whereami_label}"
   printf 'config:  %s\n' "$(whereami_config_path)"
 }
 
 whereami() {
   case "${1:-}" in
     '')          whereami_status ;;
-    name)        whereami_load_config; printf '%s\n' "$WHEREAMI_NAME" ;;
+    name)        whereami_load_config; printf '%s\n' "${WHEREAMI_NAME:-$_whereami_name}" ;;
     ps1)         whereami_ps1; printf '\n' ;;
     init)        shift; whereami_init "$@" ;;
     deploy)      shift; whereami_deploy "$@" ;;

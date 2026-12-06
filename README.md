@@ -6,7 +6,15 @@ whereami-shell makes the active machine obvious in your terminal, especially
 when you SSH between a laptop, workstation, and remote servers. Each machine has
 a recognizable name and color. When you are on a remote machine, the terminal
 window's background takes that machine's color; when you exit, it goes back to
-normal. Optionally the prompt can also carry a text label:
+normal.
+
+<p align="center">
+  <img src="docs/whereami-demo.gif" width="720" alt="One terminal on a Mac turns magenta after connecting to threadripper, then cyan after a second SSH hop to dgx-spark-1. Exiting each session restores the previous machine’s background.">
+</p>
+
+<p align="center"><a href="docs/whereami-demo.mp4">Watch or download the 17-second demo</a></p>
+
+Optionally the prompt can also carry a text label:
 
 ```
 LOCAL  macbook       ~/projects $
@@ -16,7 +24,10 @@ SSH    dgx-spark-1   ~/models $
 
 The window tint works in macOS Terminal, iTerm2, and most modern terminals,
 because the shell emits the standard "set background color" escape sequence
-(OSC 11) on every prompt. It works through nested SSH and inside tmux.
+(OSC 11) on every prompt. It works through nested SSH. Inside tmux 3.3 or
+newer, the tint requires `set -g allow-passthrough on` in `~/.tmux.conf`.
+If passthrough is disabled, set `label=on` in the whereami config to see the
+machine name and session type in the prompt.
 
 The displayed name and color describe the machine running the shell, not the
 computer where the terminal window was opened. Configuration lives on each
@@ -47,9 +58,10 @@ cd whereami-shell
 
 Without `--name`, the short hostname is used and a color is derived from it.
 
-The installer adds its line to `~/.bashrc`, and also to `~/.bash_profile` when
-that file exists and does not source `.bashrc`, because SSH logins and macOS
-Terminal start login shells.
+The installer hooks `~/.bashrc` for interactive shells. For login shells it
+uses the first readable file in Bash's startup order: `~/.bash_profile`,
+`~/.bash_login`, then `~/.profile`. An existing hook that sources `.bashrc`
+can serve both shells. A fresh home gets a `~/.bash_profile`.
 
 ### Remote machines
 
@@ -62,7 +74,10 @@ whereami deploy jacob@dgx-spark-1                  # name defaults to the host
 ```
 
 `deploy` copies the three needed files over SSH and runs the installer on the
-remote. The remote needs Bash as its login shell; nothing else.
+remote. The first deploy derives the name from the host and the color from the
+name unless you supply them. A plain redeploy keeps the existing config.
+`--name` and `--color` update only their respective fields. These updates
+also apply when rerunning `install.sh` directly.
 
 Requirements: Bash 3.2 or newer (the macOS default works). No other
 dependencies.
@@ -92,8 +107,12 @@ prompt checks for that file every time it is drawn, so all open shells react
 immediately and no restart is needed. The flag is per machine: turning it off
 on your laptop does not stop a server from tinting the window.
 
-`bin/whereami` also works without sourcing anything, so `ssh host whereami`
-answers from the remote side.
+Interactive Bash adds the installation's `bin` directory to `PATH`, so
+scripts launched from that shell can call `whereami` from any directory.
+The installer also writes `~/.local/bin/whereami`, including for a custom
+`--prefix`. Put `~/.local/bin` on the remote command's `PATH` to use
+`ssh host whereami`. For accounts that skip interactive startup files, use
+`ssh host '~/.local/bin/whereami name'` to call the launcher directly.
 
 ## macOS menu bar app
 
@@ -123,22 +142,25 @@ executed.
 ```
 name=threadripper
 color=magenta
-# optional:
-tint=ssh            # ssh (default): tint only when reached over SSH; always; off
-background=#3a0f2e  # explicit window color; default is a dark shade of `color`
-label=off           # on: also show "SSH threadripper" text in the prompt
+# Tint over SSH. Other settings are always and off.
+tint=ssh
+# Optional six-digit background color.
+background=#3a0f2e
+# Set to on to show the session type and machine name.
+label=off
 ```
 
 Colors: `black red green yellow blue magenta cyan white`, any `bright-<color>`,
 or a number from 0 to 255 (xterm-256). With `tint=ssh`, a local shell resets
 the window to your profile's normal background on every prompt, which is what
-restores it after you leave a remote session.
+restores it after you leave a remote session. An omitted or malformed
+`background` falls back to a dark shade of the machine color.
 
 Environment variables:
 
 | Variable | Effect |
 |---|---|
-| `WHEREAMI_NAME`, `WHEREAMI_COLOR`, `WHEREAMI_TINT`, `WHEREAMI_BACKGROUND`, `WHEREAMI_LABEL` | Override the config file for this shell. |
+| `WHEREAMI_NAME`, `WHEREAMI_COLOR`, `WHEREAMI_TINT`, `WHEREAMI_BACKGROUND`, `WHEREAMI_LABEL` | Override the config file for this shell. Export an override to pass it to child processes. |
 | `WHEREAMI_PROMPT=0` | Do not modify `PS1`. Put `\[$(whereami_tint)\]$(whereami_ps1)` in your own prompt instead. |
 | `WHEREAMI_COLOR_ENABLED=0` | Plain text segment, no ANSI escapes. |
 | `WHEREAMI_CONFIG` | Use a different config file path. The `disabled` flag lives next to it. |
@@ -160,13 +182,20 @@ when `label=off` or whereami is turned off.
 A shell is marked `SSH` when `SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY` is
 set. tmux windows do not always inherit those variables, so as a fallback the
 parent process chain is walked looking for `sshd`. The result is computed once
-per shell and cached in `WHEREAMI_SESSION`.
+per shell and cached in `WHEREAMI_SESSION`. Each new Bash shell detects its
+own session. To reload config for the current prompt after an edit, run
+`whereami`. New shells read the file at startup.
 
 ## Development
 
 ```sh
 make test      # runs tests/run.sh, a dependency-free Bash test runner
+make test-tmux # checks a new pane on an isolated tmux server
+make test-app  # checks macOS build, install, replacement and signature failure
 make app       # compiles the menu bar app into build/WhereAmI.app
 ```
 
 Design notes live in `docs/superpowers/specs/`.
+
+To regenerate the README demo, run `python3 scripts/generate-demo.py` with
+Pillow and FFmpeg installed.
